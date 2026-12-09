@@ -17,7 +17,9 @@ import {
   setDoc,
   getDoc,
   updateDoc,
+  deleteDoc,
   addDoc,
+  arrayUnion,
   onSnapshot,
   runTransaction,
   writeBatch,
@@ -643,13 +645,27 @@ export async function createOrder(order) {
       return { item, ref: targetDocId ? doc(db, 'products', targetDocId) : null }
     })
 
-    const snapshots = await Promise.all(
-      productRefs.map(async ({ item, ref }) => ({
-        item,
-        ref,
-        snap: ref ? await tx.get(ref) : null,
-      }))
-    )
+    const userRef = order.userId ? doc(db, 'users', order.userId) : null
+    const [snapshots, userSnap] = await Promise.all([
+      Promise.all(
+        productRefs.map(async ({ item, ref }) => ({
+          item,
+          ref,
+          snap: ref ? await tx.get(ref) : null,
+        }))
+      ),
+      userRef ? tx.get(userRef) : Promise.resolve(null),
+    ])
+
+    const firebaseUserData = userSnap && userSnap.exists() ? userSnap.data() : null
+    const firebaseUserName = firebaseUserData?.fullName || firebaseUserData?.name || ''
+    const resolvedCustomerName =
+      (order.deliveryAddress?.name && order.deliveryAddress.name !== 'Customer'
+        ? order.deliveryAddress.name
+        : '') ||
+      (order.customerName && order.customerName !== 'Customer' ? order.customerName : '') ||
+      firebaseUserName ||
+      'RVN Customer'
 
     for (const { item, ref, snap } of snapshots) {
       if (snap && snap.exists()) {
@@ -675,9 +691,13 @@ export async function createOrder(order) {
     const orderDoc = {
       orderId: orderRef.id,
       userId: order.userId,
-      customerName: order.customerName || order.deliveryAddress?.name || 'RVN Customer',
-      customerEmail: order.customerEmail || '',
-      customerPhone: order.customerPhone || order.deliveryAddress?.phone || '',
+      customerName: resolvedCustomerName,
+      customerEmail: order.customerEmail || firebaseUserData?.email || '',
+      customerPhone:
+        order.customerPhone ||
+        order.deliveryAddress?.phone ||
+        firebaseUserData?.phoneNumber ||
+        '',
       deliveryAddress: order.deliveryAddress || null,
       products: order.products,
       totalAmount: order.totalAmount,
@@ -1148,7 +1168,90 @@ export async function createNotification({
 }
 
 export async function markNotificationRead(notifId) {
-  await updateDoc(doc(db, 'notifications', notifId), { read: true }).catch(() => { })
+  await updateDoc(doc(db, 'notifications', notifId), { read: true }).catch(() => {})
+}
+
+function getDismissedNotifKey(uid) {
+  return `rvn-dismissed-notifs-${uid || 'guest'}`
+}
+
+function readDismissedNotifIds(uid) {
+  try {
+    const raw = localStorage.getItem(getDismissedNotifKey(uid))
+    const arr = raw ? JSON.parse(raw) : []
+    return new Set(Array.isArray(arr) ? arr : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function storeDismissedNotifIds(uid, ids = []) {
+  try {
+    const current = readDismissedNotifIds(uid)
+    ids.forEach((id) => current.add(id))
+    const trimmed = Array.from(current).slice(-200)
+    localStorage.setItem(getDismissedNotifKey(uid), JSON.stringify(trimmed))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export async function markAllNotificationsRead(notifications = []) {
+  if (!db || !notifications.length) return
+  const unreadItems = notifications.filter((n) => !n.read && n.id)
+  if (!unreadItems.length) return
+  const batch = writeBatch(db)
+  unreadItems.forEach((n) => {
+    batch.update(doc(db, 'notifications', n.id), { read: true })
+  })
+  await batch.commit().catch((err) => {
+    console.warn('Mark all notifications read warning:', err?.code, err?.message)
+  })
+}
+
+export async function clearAllNotifications(notifications = [], { uid = '', isAdmin = false } = {}) {
+  if (!notifications.length) return
+  const ids = notifications.map((n) => n.id).filter(Boolean)
+  if (uid && !isAdmin) {
+    storeDismissedNotifIds(uid, ids)
+  }
+  if (!db) return
+
+  if (isAdmin) {
+    const batch = writeBatch(db)
+    ids.forEach((id) => {
+      batch.delete(doc(db, 'notifications', id))
+    })
+    await batch.commit().catch((err) => {
+      console.warn('Delete all notifications warning:', err?.code, err?.message)
+    })
+    return
+  }
+
+  await Promise.all(
+    notifications.map(async (n) => {
+      if (!n?.id) return
+      const ref = doc(db, 'notifications', n.id)
+      const isPersonal = n.targetUid === uid || n.recipientUid === uid
+      if (isPersonal) {
+        try {
+          await deleteDoc(ref)
+          return
+        } catch {
+          // fallback if older Firestore rules don't permit employee delete yet
+        }
+      }
+      if (uid) {
+        try {
+          await updateDoc(ref, { dismissedBy: arrayUnion(uid), read: true })
+          return
+        } catch {
+          // fallback if older rules restrict affectedKeys to ['read']
+        }
+      }
+      await updateDoc(ref, { read: true }).catch(() => {})
+    })
+  )
 }
 
 export function subscribeAllOrders(callback, onError) {
@@ -1309,12 +1412,21 @@ export async function updateStoreSettings(settings) {
 }
 
 export function subscribeNotificationsForRole(role, uid, callback) {
+  const filterVisible = (items) => {
+    const dismissed = role === 'admin' ? new Set() : readDismissedNotifIds(uid)
+    return items.filter((item) => {
+      if (dismissed.has(item.id)) return false
+      if (uid && Array.isArray(item.dismissedBy) && item.dismissedBy.includes(uid)) return false
+      return true
+    })
+  }
+
   if (role === 'admin') {
     const q = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(50))
     return onSnapshot(
       q,
       (snapshot) => {
-        callback(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })))
+        callback(filterVisible(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))))
       },
       () => callback([])
     )
@@ -1325,8 +1437,8 @@ export function subscribeNotificationsForRole(role, uid, callback) {
     let personalItems = []
     const emit = () => {
       const merged = new Map()
-        ;[...broadcastItems, ...personalItems].forEach((item) => merged.set(item.id, item))
-      const sorted = Array.from(merged.values()).sort((a, b) =>
+      ;[...broadcastItems, ...personalItems].forEach((item) => merged.set(item.id, item))
+      const sorted = filterVisible(Array.from(merged.values())).sort((a, b) =>
         String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
       )
       callback(sorted.slice(0, 40))
@@ -1357,9 +1469,9 @@ export function subscribeNotificationsForRole(role, uid, callback) {
   return onSnapshot(
     q,
     (snapshot) => {
-      const items = snapshot.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+      const items = filterVisible(
+        snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))
+      ).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
       callback(items)
     },
     () => callback([])

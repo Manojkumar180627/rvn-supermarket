@@ -36,6 +36,8 @@ import {
 } from '../constants.js'
 import {
   approveEmployeeRequestTransaction,
+  clearAllNotifications,
+  markAllNotificationsRead,
   markNotificationRead,
   rejectEmployeeRequestTransaction,
   seedDefaultProductsIfNeeded,
@@ -329,7 +331,21 @@ export default function AdminPortal({ user, theme, setTheme, onLogout }) {
             </button>
             <NotificationBell
               notifications={notifications}
-              onMarkRead={(id) => markNotificationRead(id)}
+              onMarkRead={(id) => {
+                setNotifications((prev) =>
+                  prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+                )
+                markNotificationRead(id)
+              }}
+              onMarkAllRead={() => {
+                setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+                markAllNotificationsRead(notifications)
+              }}
+              onClearAll={() => {
+                const current = notifications
+                setNotifications([])
+                clearAllNotifications(current, { uid: user.uid, isAdmin: true })
+              }}
             />
           </div>
         </header>
@@ -350,6 +366,7 @@ export default function AdminPortal({ user, theme, setTheme, onLogout }) {
               requests={requests}
               products={products}
               orders={orders}
+              users={users}
               logs={logs}
               lowStockThreshold={lowStockThreshold}
               busyId={busyId}
@@ -394,6 +411,7 @@ export default function AdminPortal({ user, theme, setTheme, onLogout }) {
           {tab === 'orders' && (
             <AdminOrdersTab
               orders={orders}
+              users={users}
               selectedOrder={selectedOrder}
               setSelectedOrder={setSelectedOrder}
               adminActor={adminActor}
@@ -478,6 +496,7 @@ function AdminDashboardTab({
   requests,
   products,
   orders,
+  users = [],
   logs,
   lowStockThreshold,
   busyId,
@@ -486,6 +505,23 @@ function AdminDashboardTab({
   onNavigate,
   onSelectOrder,
 }) {
+  const usersByUid = useMemo(() => {
+    const map = {}
+    users.forEach((u) => {
+      if (u.uid || u.id) map[u.uid || u.id] = u
+    })
+    return map
+  }, [users])
+  const getCustomerName = (o) => {
+    const fbUser = usersByUid[o.userId]
+    return (
+      o.customerName ||
+      o.deliveryAddress?.name ||
+      fbUser?.fullName ||
+      fbUser?.name ||
+      'Customer'
+    )
+  }
   const pendingReqs = requests.filter((r) =>
     isPendingRequestStatus(r.approvalStatus || r.status)
   )
@@ -628,7 +664,7 @@ function AdminDashboardTab({
                 <thead>
                   <tr>
                     <th>Order ID</th>
-                    <th>Customer</th>
+                    <th>Customer Name</th>
                     <th>Amount</th>
                     <th>Status</th>
                   </tr>
@@ -637,7 +673,7 @@ function AdminDashboardTab({
                   {orders.slice(0, 5).map((o) => (
                     <tr key={o.orderId} className="clickable" onClick={() => onSelectOrder(o)}>
                       <td className="rvn-mono">#{String(o.orderId).slice(-7)}</td>
-                      <td>{o.customerName || o.deliveryAddress?.name || 'Customer'}</td>
+                      <td>{getCustomerName(o)}</td>
                       <td>
                         <b>₹{o.totalAmount}</b>
                       </td>
@@ -1190,11 +1226,30 @@ function AdminProductsTab({ products, lowStockThreshold }) {
   )
 }
 
-function AdminOrdersTab({ orders, selectedOrder, setSelectedOrder, adminActor, notify }) {
+function AdminOrdersTab({ orders, users = [], selectedOrder, setSelectedOrder, adminActor, notify }) {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('All')
   const [statusHistory, setStatusHistory] = useState([])
   const [updating, setUpdating] = useState(false)
+
+  const usersByUid = useMemo(() => {
+    const map = {}
+    users.forEach((u) => {
+      if (u.uid || u.id) map[u.uid || u.id] = u
+    })
+    return map
+  }, [users])
+
+  const getCustomerName = (o) => {
+    const fbUser = usersByUid[o?.userId]
+    return (
+      o?.customerName ||
+      o?.deliveryAddress?.name ||
+      fbUser?.fullName ||
+      fbUser?.name ||
+      'Customer'
+    )
+  }
 
   useEffect(() => {
     if (!selectedOrder?.orderId) {
@@ -1218,7 +1273,7 @@ function AdminOrdersTab({ orders, selectedOrder, setSelectedOrder, adminActor, n
       if (!q) return true
       return (
         String(o.orderId || '').toLowerCase().includes(q) ||
-        String(o.customerName || o.deliveryAddress?.name || '').toLowerCase().includes(q) ||
+        getCustomerName(o).toLowerCase().includes(q) ||
         String(o.customerEmail || '').toLowerCase().includes(q) ||
         String(o.assignedEmployeeId || '').toLowerCase().includes(q)
       )
@@ -1271,8 +1326,8 @@ function AdminOrdersTab({ orders, selectedOrder, setSelectedOrder, adminActor, n
             <div className="rvn-info-box">
               <h4>Customer &amp; Delivery Address</h4>
               <p>
-                <b>Name:</b>{' '}
-                {selectedOrder.customerName || selectedOrder.deliveryAddress?.name || 'Customer'}
+                <b>Customer Name:</b>{' '}
+                {getCustomerName(selectedOrder)}
               </p>
               <p>
                 <b>Email:</b> {selectedOrder.customerEmail || 'Not provided'}
@@ -1420,7 +1475,7 @@ function AdminOrdersTab({ orders, selectedOrder, setSelectedOrder, adminActor, n
             <thead>
               <tr>
                 <th>Order ID</th>
-                <th>Customer</th>
+                <th>Customer Name</th>
                 <th>Items</th>
                 <th>Total</th>
                 <th>Handled By</th>
@@ -1434,7 +1489,7 @@ function AdminOrdersTab({ orders, selectedOrder, setSelectedOrder, adminActor, n
                   <td className="rvn-mono">#{String(o.orderId).slice(-8)}</td>
                   <td>
                     <div>
-                      <strong>{o.customerName || o.deliveryAddress?.name || 'Customer'}</strong>
+                      <strong>{getCustomerName(o)}</strong>
                       <div className="rvn-muted" style={{ fontSize: 11 }}>
                         {o.customerEmail || o.deliveryAddress?.phone || ''}
                       </div>

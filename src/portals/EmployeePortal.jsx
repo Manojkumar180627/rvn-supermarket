@@ -38,6 +38,8 @@ import {
 } from '../constants.js'
 import {
   addProduct,
+  clearAllNotifications,
+  markAllNotificationsRead,
   markNotificationRead,
   seedDefaultProductsIfNeeded,
   subscribeAllOrders,
@@ -286,7 +288,21 @@ export default function EmployeePortal({
             </button>
             <NotificationBell
               notifications={notifications}
-              onMarkRead={(id) => markNotificationRead(id)}
+              onMarkRead={(id) => {
+                setNotifications((prev) =>
+                  prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+                )
+                markNotificationRead(id)
+              }}
+              onMarkAllRead={() => {
+                setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+                markAllNotificationsRead(notifications)
+              }}
+              onClearAll={() => {
+                const current = notifications
+                setNotifications([])
+                clearAllNotifications(current, { uid: user.uid, isAdmin: false })
+              }}
             />
           </div>
         </header>
@@ -1397,6 +1413,7 @@ function OrderListTab({ orders, onSelectOrder }) {
 
                 <div className="rvn-emp-order-cust">
                   <div>
+                    <small>Customer Name</small>
                     <strong>{custName}</strong>
                     <small>{o.customerEmail || 'No email'}</small>
                     <small>

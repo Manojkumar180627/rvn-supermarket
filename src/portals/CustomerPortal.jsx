@@ -131,6 +131,13 @@ export default function CustomerPortal({
         setOrders(
           remoteOrders.map((o) => ({
             id: o.orderId,
+            customerName:
+              o.customerName ||
+              o.deliveryAddress?.name ||
+              profile?.fullName ||
+              profile?.name ||
+              user?.displayName ||
+              'Customer',
             items: o.products || [],
             date: o.createdAt ? formatDateShort(o.createdAt) : '',
             total: o.totalAmount,
@@ -146,6 +153,13 @@ export default function CustomerPortal({
             setOrders(
               remoteOrders.map((o) => ({
                 id: o.orderId,
+                customerName:
+                  o.customerName ||
+                  o.deliveryAddress?.name ||
+                  profile?.fullName ||
+                  profile?.name ||
+                  user?.displayName ||
+                  'Customer',
                 items: o.products || [],
                 date: o.createdAt ? formatDateShort(o.createdAt) : '',
                 total: o.totalAmount,
@@ -287,6 +301,12 @@ export default function CustomerPortal({
       } else {
         const order = {
           id: createdOrderId,
+          customerName:
+            selectedAddress?.name ||
+            profile?.fullName ||
+            profile?.name ||
+            user?.displayName ||
+            'Customer',
           items: [...cart],
           date: formatDateShort(new Date()),
           total: subtotal,
@@ -813,6 +833,12 @@ function OrdersView({ orders, notify, setOrders, profile, t }) {
           const normalized = normalizeOrderStatus(o.status)
           const isCancelled = normalized === ORDER_STATUS.CANCELLED
           const isDelivered = normalized === ORDER_STATUS.DELIVERED
+          const customerName =
+            o.customerName ||
+            o.deliveryAddress?.name ||
+            profile?.fullName ||
+            profile?.name ||
+            'Customer'
 
           return (
             <article className="order-card" key={o.id}>
@@ -820,6 +846,10 @@ function OrdersView({ orders, notify, setOrders, profile, t }) {
                 <div>
                   <small>ORDER ID</small>
                   <b>#{String(o.id).slice(-10)}</b>
+                </div>
+                <div>
+                  <small>CUSTOMER NAME</small>
+                  <b>{customerName}</b>
                 </div>
                 <div>
                   <small>ORDER DATE</small>

@@ -1,10 +1,12 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   Bell,
+  CheckCheck,
   CheckCircle2,
   Clock,
   LogOut,
   PackageCheck,
+  Trash2,
   Truck,
   XCircle,
 } from 'lucide-react'
@@ -197,12 +199,29 @@ export function ConfirmDialog({
   )
 }
 
-export function NotificationBell({ notifications = [], onMarkRead }) {
+export function NotificationBell({
+  notifications = [],
+  onMarkRead,
+  onMarkAllRead,
+  onClearAll,
+}) {
   const [open, setOpen] = useState(false)
+  const wrapRef = useRef(null)
   const unread = notifications.filter((n) => !n.read).length
 
+  useEffect(() => {
+    if (!open) return
+    const handleOutside = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) {
+        setOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleOutside)
+    return () => document.removeEventListener('mousedown', handleOutside)
+  }, [open])
+
   return (
-    <div className="rvn-notif-wrap">
+    <div className="rvn-notif-wrap" ref={wrapRef}>
       <button
         type="button"
         className="rvn-icon-pill"
@@ -215,8 +234,32 @@ export function NotificationBell({ notifications = [], onMarkRead }) {
       {open && (
         <div className="rvn-notif-dropdown">
           <div className="rvn-notif-head">
-            <strong>Notifications</strong>
-            <span>{unread} unread</span>
+            <div className="rvn-notif-head-left">
+              <strong>Notifications</strong>
+              <span>{unread} unread</span>
+            </div>
+            {notifications.length > 0 && (
+              <div className="rvn-notif-actions">
+                <button
+                  type="button"
+                  className={`rvn-notif-action-btn ${unread === 0 ? 'done' : ''}`}
+                  onClick={() => onMarkAllRead?.()}
+                  title="Mark all as read"
+                  aria-label="Mark all as read"
+                >
+                  <CheckCheck size={16} />
+                </button>
+                <button
+                  type="button"
+                  className="rvn-notif-action-btn danger"
+                  onClick={() => onClearAll?.()}
+                  title="Delete all notifications"
+                  aria-label="Delete all notifications"
+                >
+                  <Trash2 size={16} />
+                </button>
+              </div>
+            )}
           </div>
           <div className="rvn-notif-list">
             {!notifications.length && <p className="rvn-notif-empty">No notifications yet.</p>}

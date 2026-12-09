@@ -274,14 +274,21 @@ service cloud.firestore {
       allow update: if isAdmin()
         || (
           isSignedIn()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'dismissedBy'])
           && (
             resource.data.get('targetUid', '') == request.auth.uid
             || resource.data.get('recipientUid', '') == request.auth.uid
             || (isApprovedEmployee() && resource.data.get('targetRole', '') == 'all_employees')
           )
         );
-      allow delete: if isAdmin();
+      allow delete: if isAdmin()
+        || (
+          isSignedIn()
+          && (
+            resource.data.get('targetUid', '') == request.auth.uid
+            || resource.data.get('recipientUid', '') == request.auth.uid
+          )
+        );
     }
   }
 }
