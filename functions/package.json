@@ -1,0 +1,12 @@
+{
+  "name": "rvn-supermarket-functions",
+  "description": "Firebase Cloud Functions for RVN Supermarket server-side Custom Claims and employee authorization",
+  "engines": {
+    "node": "20"
+  },
+  "main": "index.js",
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^6.0.0"
+  }
+}

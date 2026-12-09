@@ -1,0 +1,287 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn()
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && 'email_verified' in request.auth.token
+        && request.auth.token.email_verified == true;
+    }
+
+    function userEmailLower() {
+      return request.auth.token.email.trim().lower();
+    }
+
+    function isAdmin() {
+      return hasVerifiedEmail()
+        && userEmailLower() == 'mano0627mano@gmail.com';
+    }
+
+    function isEmployeeEmail() {
+      return hasVerifiedEmail()
+        && !isAdmin()
+        && userEmailLower().matches('[^@]+[.]rvn@gmail[.]com');
+    }
+
+    function isEmployeeDocActive(d) {
+      return (
+        (('accountStatus' in d && d.accountStatus == 'Active')
+          || ('status' in d && d.status in ['Active', 'Approved']))
+        && (!('status' in d) || !(d.status in ['Suspended', 'Revoked']))
+        && (!('approvalStatus' in d) || d.approvalStatus == 'Approved')
+        && (!('role' in d) || d.role == 'employee')
+      );
+    }
+
+    function isApprovedEmployee() {
+      return isEmployeeEmail()
+        && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
+        && isEmployeeDocActive(get(/databases/$(database)/documents/employees/$(request.auth.uid)).data)
+        && get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.get('email', '').trim().lower() == userEmailLower();
+    }
+
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isAdmin() || (
+        isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.fullName is string
+        && request.resource.data.email is string
+        && request.resource.data.get('photoURL', '') is string
+        && request.resource.data.get('address', '') is string
+        && (
+          !('role' in request.resource.data)
+          || request.resource.data.role in ['customer', 'pending_employee']
+          || (isApprovedEmployee() && request.resource.data.role == 'employee')
+        )
+      );
+      allow update: if isAdmin() || (
+        isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.fullName is string
+        && request.resource.data.get('email', '') is string
+        && request.resource.data.get('photoURL', '') is string
+        && request.resource.data.get('address', '') is string
+        && (
+          !('role' in request.resource.data)
+          || request.resource.data.role == resource.data.role
+          || request.resource.data.role in ['customer', 'pending_employee']
+          || (isApprovedEmployee() && request.resource.data.role == 'employee')
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /employeeRequests/{uid} {
+      allow read: if isAdmin() || (isEmployeeEmail() && request.auth.uid == uid);
+      allow create: if isAdmin() || (
+        isEmployeeEmail()
+        && request.auth.uid == uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email is string
+        && request.resource.data.email.trim().lower() == userEmailLower()
+        && request.resource.data.status in ['Pending', 'Pending Approval']
+        && (!('approvalStatus' in request.resource.data) || request.resource.data.approvalStatus in ['Pending', 'Pending Approval'])
+        && (!('employeeId' in request.resource.data) || request.resource.data.employeeId == null)
+        && (!('reviewedAt' in request.resource.data) || request.resource.data.reviewedAt == null)
+      );
+      allow update: if isAdmin() || (
+        isEmployeeEmail()
+        && request.auth.uid == uid
+        && resource.data.status == 'Rejected'
+        && request.resource.data.status in ['Pending', 'Pending Approval']
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email is string
+        && request.resource.data.email.trim().lower() == userEmailLower()
+        && (!('employeeId' in request.resource.data) || request.resource.data.employeeId == null)
+        && (!('reviewedAt' in request.resource.data) || request.resource.data.reviewedAt == null)
+        && (
+          !exists(/databases/$(database)/documents/employees/$(request.auth.uid))
+          || !isEmployeeDocActive(get(/databases/$(database)/documents/employees/$(request.auth.uid)).data)
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /employees/{uid} {
+      allow read: if isAdmin() || (
+        isEmployeeEmail() && (
+          request.auth.uid == uid
+          || resource.data.get('uid', '') == request.auth.uid
+          || resource.data.get('email', '').trim().lower() == userEmailLower()
+        )
+      );
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (
+        isApprovedEmployee()
+        && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastActiveAt', 'updatedAt'])
+      );
+    }
+
+    match /counters/{counterId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /products/{productId} {
+      allow read: if isSignedIn();
+      allow create, delete: if isAdmin() || isApprovedEmployee();
+      allow update: if isAdmin()
+        || (
+          isApprovedEmployee()
+          && request.resource.data.stock is number
+          && request.resource.data.stock >= 0
+        )
+        || (
+          isSignedIn()
+          && 'stock' in resource.data
+          && resource.data.stock is number
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'availability', 'updatedAt'])
+          && request.resource.data.stock is number
+          && request.resource.data.stock >= 0
+          && request.resource.data.stock <= resource.data.stock
+        );
+    }
+
+    match /orders/{orderId} {
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.orderId == orderId
+        && request.resource.data.totalAmount is number
+        && request.resource.data.totalAmount >= 0
+        && request.resource.data.products is list
+        && request.resource.data.orderStatus in ['Order Placed', 'Confirmed'];
+
+      allow read: if isAdmin()
+        || isApprovedEmployee()
+        || (isSignedIn() && resource.data.userId == request.auth.uid);
+
+      allow update: if isAdmin()
+        || (
+          isApprovedEmployee()
+          && resource.data.get('orderStatus', '') != 'Delivered'
+          && resource.data.get('orderStatus', '') != 'Cancelled'
+          && (
+            (resource.data.get('orderStatus', '') in ['Order Placed', 'Confirmed', 'Pending'] && request.resource.data.orderStatus in ['Packed', 'Cancelled']) ||
+            (resource.data.get('orderStatus', '') in ['Packed', 'Order Packed Successfully'] && request.resource.data.orderStatus in ['Out for Delivery', 'Cancelled']) ||
+            (resource.data.get('orderStatus', '') == 'Out for Delivery' && request.resource.data.orderStatus in ['Delivered', 'Cancelled'])
+          )
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.paymentStatus == resource.data.paymentStatus
+          && request.resource.data.totalAmount == resource.data.totalAmount
+          && request.resource.data.products == resource.data.products
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'orderStatus',
+            'assignedEmployeeId',
+            'assignedEmployeeName',
+            'updatedAt'
+          ])
+        )
+        || (
+          isSignedIn()
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.userId == request.auth.uid
+          && resource.data.get('orderStatus', '') != 'Delivered'
+          && resource.data.get('orderStatus', '') != 'Cancelled'
+          && request.resource.data.orderStatus == 'Cancelled'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'orderStatus',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if false;
+    }
+
+    match /stockHistory/{historyId} {
+      allow read, create: if isAdmin() || isApprovedEmployee();
+      allow update, delete: if false;
+    }
+
+    match /activityLogs/{logId} {
+      allow read: if isAdmin() || (
+        isApprovedEmployee()
+        && (resource.data.get('uid', '') == request.auth.uid || resource.data.get('employeeUid', '') == request.auth.uid)
+      );
+      allow create: if isAdmin() || isApprovedEmployee();
+      allow update, delete: if false;
+    }
+
+    match /orderStatusHistory/{historyId} {
+      allow read: if isAdmin()
+        || isApprovedEmployee()
+        || (
+          isSignedIn()
+          && (
+            resource.data.get('orderUserId', '') == request.auth.uid
+            || (
+              exists(/databases/$(database)/documents/orders/$(resource.data.orderId))
+              && get(/databases/$(database)/documents/orders/$(resource.data.orderId)).data.userId == request.auth.uid
+            )
+          )
+        );
+      allow create: if isAdmin()
+        || isApprovedEmployee()
+        || (
+          isSignedIn()
+          && request.resource.data.get('orderUserId', request.auth.uid) == request.auth.uid
+          && request.resource.data.status in ['Order Placed', 'Confirmed', 'Cancelled']
+        );
+      allow update, delete: if false;
+    }
+
+    match /adminAllowlist/{docId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /settings/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() || (isApprovedEmployee() && docId == 'catalog');
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isAdmin()
+        || (
+          isApprovedEmployee()
+          && (
+            resource.data.get('targetRole', '') == 'all_employees'
+            || resource.data.get('targetUid', '') == request.auth.uid
+            || resource.data.get('recipientUid', '') == request.auth.uid
+          )
+        )
+        || (
+          isSignedIn()
+          && (
+            resource.data.get('targetUid', '') == request.auth.uid
+            || resource.data.get('recipientUid', '') == request.auth.uid
+          )
+        );
+      allow create: if isSignedIn() && (
+        isAdmin()
+        || isApprovedEmployee()
+        || request.resource.data.get('type', '') == 'new_order'
+        || (isEmployeeEmail() && request.resource.data.get('type', '') == 'employee_request')
+      );
+      allow update: if isAdmin()
+        || (
+          isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+          && (
+            resource.data.get('targetUid', '') == request.auth.uid
+            || resource.data.get('recipientUid', '') == request.auth.uid
+            || (isApprovedEmployee() && resource.data.get('targetRole', '') == 'all_employees')
+          )
+        );
+      allow delete: if isAdmin();
+    }
+  }
+}
